@@ -46,6 +46,52 @@ function trackUser(userId) {
     }
 }
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Корбар ботро блок/қатъ кардааст — ба ӯ дигар фиристодан ғайриимкон
+function isDeadDialog(e) {
+    return e?.status === 403 && String(e?.message || '').includes('dialog.suspended');
+}
+
+let broadcastRunning = false;
+
+// Рассылка дар фон: бе await даъват мешавад, то polling (ва ҳамаи корбарон) бозмонад.
+// Корбарони блоккарда аз users.json хориҷ мешаванд.
+function runBroadcast(ctx, send) {
+    if (broadcastRunning) {
+        ctx.reply('⏳ Рассылка уже идёт, дождитесь окончания.').catch(() => {});
+        return;
+    }
+    broadcastRunning = true;
+    (async () => {
+        let sent = 0, failed = 0, removed = 0;
+        for (const uid of [...users]) {
+            if (uid === ADMIN_ID) continue;
+            try {
+                await send(uid);
+                sent++;
+            } catch (e) {
+                if (isDeadDialog(e)) {
+                    users.delete(uid);
+                    removed++;
+                } else {
+                    console.error('broadcast error:', uid, e.message);
+                    failed++;
+                }
+            }
+            await sleep(50);
+        }
+        if (removed) saveUsers();
+        console.log(`Рассылка: отправлено ${sent}, ошибок ${failed}, удалено заблокировавших ${removed}`);
+        await ctx.reply(
+            `✅ Рассылка завершена!\n📤 Отправлено: ${sent}\n🚫 Заблокировали бота (удалены): ${removed}\n❌ Ошибок: ${failed}`,
+            {attachments: [adminKeyboard]}
+        );
+    })()
+        .catch(e => console.error('broadcast fatal:', e.message))
+        .finally(() => { broadcastRunning = false; });
+}
+
 function getState(userId) {
     return states.get(userId) || {step: 'idle'};
 }
@@ -432,26 +478,12 @@ bot.on('message_created', async (ctx) => {
 
         const { btnUrl, btnText, cleanText } = extractLink(ctx.message?.body, text);
 
-        let sent = 0, failed = 0;
-        for (const uid of users) {
-            if (uid === ADMIN_ID) continue;
-            try {
-                if (btnUrl) {
-                    await bot.api.sendMessageToUser(uid, cleanText, {
-                        attachments: [Keyboard.inlineKeyboard([[Keyboard.button.link(btnText, btnUrl)]])],
-                    });
-                } else {
-                    await bot.api.sendMessageToUser(uid, text);
-                }
-                sent++;
-            } catch (e) {
-                console.error('broadcast text error:', uid, e.message);
-                failed++;
-            }
-        }
-        await ctx.reply(`✅ Рассылка завершена!\n📤 Отправлено: ${sent}\n❌ Ошибок: ${failed}`, {
-            attachments: [adminKeyboard],
-        });
+        runBroadcast(ctx, (uid) => btnUrl
+            ? bot.api.sendMessageToUser(uid, cleanText, {
+                attachments: [Keyboard.inlineKeyboard([[Keyboard.button.link(btnText, btnUrl)]])],
+            })
+            : bot.api.sendMessageToUser(uid, text));
+        await ctx.reply('⏳ Рассылка запущена, по окончании пришлю отчёт.');
         return;
     }
 
@@ -465,22 +497,10 @@ bot.on('message_created', async (ctx) => {
         }
         setState(userId, {step: 'idle'});
         const { btnUrl: photoBtnUrl, btnText: photoBtnText, cleanText: photoCleanText } = extractLink(ctx.message?.body, text);
-        let sent = 0, failed = 0;
-        for (const uid of users) {
-            if (uid === ADMIN_ID) continue;
-            try {
-                const msgAttachments = [{type: 'image', payload: {token: photo.payload.token}}];
-                if (photoBtnUrl) msgAttachments.push(Keyboard.inlineKeyboard([[Keyboard.button.link(photoBtnText, photoBtnUrl)]]));
-                await bot.api.sendMessageToUser(uid, photoCleanText || '', {attachments: msgAttachments});
-                sent++;
-            } catch (e) {
-                console.error('broadcast photo error:', uid, e.message);
-                failed++;
-            }
-        }
-        await ctx.reply(`✅ Рассылка завершена!\n📤 Отправлено: ${sent}\n❌ Ошибок: ${failed}`, {
-            attachments: [adminKeyboard],
-        });
+        const photoAttachments = [{type: 'image', payload: {token: photo.payload.token}}];
+        if (photoBtnUrl) photoAttachments.push(Keyboard.inlineKeyboard([[Keyboard.button.link(photoBtnText, photoBtnUrl)]]));
+        runBroadcast(ctx, (uid) => bot.api.sendMessageToUser(uid, photoCleanText || '', {attachments: photoAttachments}));
+        await ctx.reply('⏳ Рассылка запущена, по окончании пришлю отчёт.');
         return;
     }
 
@@ -494,22 +514,10 @@ bot.on('message_created', async (ctx) => {
         }
         setState(userId, {step: 'idle'});
         const { btnUrl: videoBtnUrl, btnText: videoBtnText, cleanText: videoCleanText } = extractLink(ctx.message?.body, text);
-        let sent = 0, failed = 0;
-        for (const uid of users) {
-            if (uid === ADMIN_ID) continue;
-            try {
-                const msgAttachments = [{type: 'video', payload: {token: video.payload.token}}];
-                if (videoBtnUrl) msgAttachments.push(Keyboard.inlineKeyboard([[Keyboard.button.link(videoBtnText, videoBtnUrl)]]));
-                await bot.api.sendMessageToUser(uid, videoCleanText || '', {attachments: msgAttachments});
-                sent++;
-            } catch (e) {
-                console.error('broadcast video error:', uid, e.message);
-                failed++;
-            }
-        }
-        await ctx.reply(`✅ Рассылка завершена!\n📤 Отправлено: ${sent}\n❌ Ошибок: ${failed}`, {
-            attachments: [adminKeyboard],
-        });
+        const videoAttachments = [{type: 'video', payload: {token: video.payload.token}}];
+        if (videoBtnUrl) videoAttachments.push(Keyboard.inlineKeyboard([[Keyboard.button.link(videoBtnText, videoBtnUrl)]]));
+        runBroadcast(ctx, (uid) => bot.api.sendMessageToUser(uid, videoCleanText || '', {attachments: videoAttachments}));
+        await ctx.reply('⏳ Рассылка запущена, по окончании пришлю отчёт.');
         return;
     }
 
